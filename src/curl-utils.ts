@@ -100,3 +100,26 @@ export async function hardReload(page: Page): Promise<void> {
     await cdpSession.detach().catch(() => {});
   }
 }
+
+/** Tài khoản Gmail/Teams của tool cần đăng nhập lại (Google "Verify it's you", phiên Microsoft hết hạn...). */
+export class ServiceLoginRequiredError extends Error {
+  constructor(service: 'Gmail' | 'Teams') {
+    super(
+      `${service} của tool cần đăng nhập lại (${service === 'Gmail' ? 'Google yêu cầu xác minh "Verify it\'s you"' : 'phiên Microsoft đã hết hạn'}). ` +
+        'Trên server chạy: DISPLAY=:99 npm run risky:login, đăng nhập lại rồi bấm "Chạy lại phần Risky" trên trang job này.',
+    );
+    this.name = 'ServiceLoginRequiredError';
+  }
+}
+
+const LOGIN_PAGE_PATTERNS: Record<'Gmail' | 'Teams', RegExp> = {
+  Gmail: /^https:\/\/accounts\.google\.com\//i,
+  Teams: /^https:\/\/(login\.live\.com|login\.microsoftonline\.com|login\.microsoft\.com)\//i,
+};
+
+/** Ném ServiceLoginRequiredError nếu trang đang ở màn hình đăng nhập của Google/Microsoft. */
+export function assertNotOnLoginPage(page: Page, service: 'Gmail' | 'Teams'): void {
+  if (LOGIN_PAGE_PATTERNS[service].test(page.url())) {
+    throw new ServiceLoginRequiredError(service);
+  }
+}

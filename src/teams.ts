@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, Request } from 'playwright';
 import { logger } from './logger.js';
-import { buildCurlCommand, findVisibleLocator, hardReload } from './curl-utils.js';
+import { buildCurlCommand, findVisibleLocator, hardReload, assertNotOnLoginPage, ServiceLoginRequiredError } from './curl-utils.js';
 
 const SEARCH_USERS_URL_PATTERN = /searchUsers/i;
 
@@ -26,6 +26,7 @@ export async function fetchTeamsSearchCurl(
     // token cũ trong cache khiến request bắt được trước đó không hợp lệ dù có vẻ đúng cấu trúc.
     await hardReload(page);
     await softWaitNetworkIdle(page);
+    assertNotOnLoginPage(page, 'Teams');
 
     const requestPromise: Promise<Request> = page.waitForRequest(SEARCH_USERS_URL_PATTERN, { timeout: 30_000 });
     // Gắn ngay 1 catch rỗng để Node không coi promise này là "unhandled rejection" nếu nó
@@ -50,6 +51,7 @@ export async function fetchTeamsSearchCurl(
       10_000,
     );
     if (!initialTrigger) {
+      assertNotOnLoginPage(page, 'Teams');
       throw new Error('Không tìm thấy ô/nút search ban đầu trên Teams (đã thử placeholder/role/aria-label/input).');
     }
     await initialTrigger.click();
@@ -76,6 +78,9 @@ export async function fetchTeamsSearchCurl(
     const debugPath = `${downloadDir}/debug-teams-${Date.now()}.png`;
     await page.screenshot({ path: debugPath, fullPage: true }).catch(() => {});
     logger.error(`Lỗi khi lấy cURL từ Teams — đã lưu ảnh debug: ${debugPath}`);
+    if (!(err instanceof ServiceLoginRequiredError) && /^https:\/\/(login\.live\.com|login\.microsoftonline\.com|login\.microsoft\.com)\//i.test(page.url())) {
+      throw new ServiceLoginRequiredError('Teams');
+    }
     throw err;
   } finally {
     await page.close().catch(() => {});

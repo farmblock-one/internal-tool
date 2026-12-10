@@ -68,6 +68,9 @@ interface RiskyJob {
   progress?: string;
   // undefined = chưa chạy xong; null = chạy xong nhưng file Risky không có lead nào.
   result?: RiskyFlowResult | null;
+  // Chạy lại phần Risky (nút trên trang job lỗi): job gốc trỏ tới job chạy lại và ngược lại.
+  retriedById?: string;
+  retryOfId?: string;
 }
 
 interface ReimportJob {
@@ -182,6 +185,31 @@ function queuePosition(job: Job): number {
   if (job.status !== 'queued') return 0;
   if (job.kind === 'risky') return riskyQueue.indexOf(job.id) + 1;
   return mainQueue.indexOf(job.id) + 1;
+}
+
+/**
+ * Chạy lại phần Risky của 1 job Risky bị lỗi (vd Gmail/Teams cần đăng nhập lại): xếp 1 job Risky
+ * MỚI vào hàng đợi với đúng file Risky + file Excel gốc cũ. Không chạy lại Apollo/Debounce nên không
+ * tốn thêm credit Debounce. Kết quả được tự ghép vào file Excel gốc như bình thường.
+ */
+function retryRiskyJob(id: string): { ok: boolean; message: string; redirect?: string } {
+  const job = jobs.get(id);
+  if (!job || !isRiskyJob(job)) return { ok: false, message: 'Không tìm thấy job Risky này.' };
+  if (job.status !== 'error') return { ok: false, message: 'Chỉ chạy lại được job Risky đang ở trạng thái Lỗi.' };
+  if (job.retriedById) return { ok: false, message: 'Job này đã được chạy lại rồi.', redirect: `/jobs/${job.retriedById}` };
+  if (!fs.existsSync(job.riskyPath)) return { ok: false, message: `Không còn file Risky trên server: ${path.basename(job.riskyPath)}` };
+  if (!fs.existsSync(job.masterXlsxPath)) return { ok: false, message: `Không còn file Excel gốc trên server: ${path.basename(job.masterXlsxPath)}` };
+
+  const retry = enqueueRiskyJob(job.riskyPath, job.masterXlsxPath, job.sourceLabel);
+  retry.retryOfId = job.id;
+  job.retriedById = retry.id;
+  // Trang job Apollo gốc trỏ sang job Risky mới để theo dõi tiếp.
+  for (const other of jobs.values()) {
+    if (other.kind === 'main' && other.riskyJobId === job.id) other.riskyJobId = retry.id;
+  }
+  job.logs.push(`[${new Date().toISOString()}] Đã xếp chạy lại phần Risky: job ${retry.id}.`);
+  saveJobsNow();
+  return { ok: true, message: 'Đã xếp chạy lại phần Risky', redirect: `/jobs/${retry.id}` };
 }
 
 /**
@@ -814,6 +842,23 @@ function failedLots(result: RiskyFlowResult): string[] {
   return result.failedLots ?? [];
 }
 
+/** Nút / ghi chú "Chạy lại phần Risky" trên trang job Risky. */
+function retryBlock(job: RiskyJob): string {
+  if (job.retryOfId) {
+    return `<p class="note">Đây là lần chạy lại của <a href="/jobs/${job.retryOfId}">job Risky trước đó</a>.</p>`;
+  }
+  if (job.retriedById) {
+    return `<p class="note">Đã chạy lại phần Risky: <a href="/jobs/${job.retriedById}">xem job chạy lại →</a></p>`;
+  }
+  if (job.status !== 'error') return '';
+  const loginHint = /đăng nhập lại/i.test(job.error ?? '')
+    ? ' Nhớ đăng nhập lại Gmail/Teams trên server (npm run risky:login) TRƯỚC khi bấm, nếu không sẽ lỗi y như cũ.'
+    : '';
+  return `<div class="actions"><button class="btn btn-primary" type="button" data-title="Chạy lại phần Risky?"
+      data-confirm="${escapeHtml(`Xếp chạy lại phần Risky của list này (dùng lại đúng file Risky, không chạy lại Apollo/Debounce nên không tốn thêm credit Debounce).${loginHint}`)}"
+      data-ok-label="Chạy lại" data-action="/jobs/${job.id}/retry-risky">${ICONS.sync} Chạy lại phần Risky</button></div>`;
+}
+
 function renderRiskyJob(job: RiskyJob): string {
   // Tổng số kết quả MONG ĐỢI từ Telegram = 2 (TEAM + GOOGLE) cho mỗi phần đã tách.
   const telegramStatus = getJobTelegramStatus(job.id);
@@ -909,6 +954,7 @@ ${backLink()}
   ${resultBlock}
   ${telegramBlock}
   ${errorBlockFor(job)}
+  ${retryBlock(job)}
 </div>
 <div class="reveal d2">${renderLog(job)}</div>
 `;
@@ -1057,6 +1103,13 @@ const server = http.createServer((req, res) => {
         return;
       }
       const result = await acceptManualResult(excelPath, kind, originalName, data);
+      sendJsonStatus(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    const retryMatch = url.pathname.match(/^\/jobs\/([a-f0-9]+)\/retry-risky$/);
+    if (req.method === 'POST' && retryMatch) {
+      const result = retryRiskyJob(retryMatch[1]);
       sendJsonStatus(res, result.ok ? 200 : 400, result);
       return;
     }

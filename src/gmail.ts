@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, Request } from 'playwright';
 import { logger } from './logger.js';
-import { buildCurlCommand, findVisibleLocator, hardReload } from './curl-utils.js';
+import { buildCurlCommand, findVisibleLocator, hardReload, assertNotOnLoginPage, ServiceLoginRequiredError } from './curl-utils.js';
 
 // Có cả request "Lookup" (OPTIONS, preflight) và request "Lookup" thật (thường là POST) — CHỈ bắt
 // cái thật, bỏ qua OPTIONS, nếu không dễ bắt nhầm cái preflight (không có auth header đầy đủ).
@@ -40,6 +40,7 @@ export async function fetchGmailLookupCurl(
     // token cũ trong cache khiến request bắt được trước đó không hợp lệ dù có vẻ đúng cấu trúc.
     await hardReload(page);
     await softWaitNetworkIdle(page);
+    assertNotOnLoginPage(page, 'Gmail');
 
     // Request Lookup thật đi tới domain RIÊNG (peoplestack-pa.clients6.google.com, khác hẳn
     // mail.google.com) và chỉ bắn ra SAU KHI phần kết quả tìm kiếm chính tải xong — ảnh debug lần
@@ -59,6 +60,8 @@ export async function fetchGmailLookupCurl(
       15_000,
     );
     if (!searchBox) {
+      // Gmail có lúc tải xong rồi mới chuyển sang trang đăng nhập Google — kiểm tra lại lần nữa.
+      assertNotOnLoginPage(page, 'Gmail');
       throw new Error('Không tìm thấy ô tìm kiếm trên Gmail (đã thử placeholder/role/name=q/aria-label).');
     }
     await searchBox.click();
@@ -80,6 +83,7 @@ export async function fetchGmailLookupCurl(
     );
     return curl;
   } catch (err) {
+    const onLogin = !(err instanceof ServiceLoginRequiredError) && /^https:\/\/accounts\.google\.com\//i.test(page.url());
     const debugPath = `${downloadDir}/debug-gmail-${Date.now()}.png`;
     await page.screenshot({ path: debugPath, fullPage: true }).catch(() => {});
     logger.error(`Lỗi khi lấy cURL từ Gmail — đã lưu ảnh debug: ${debugPath}`);
@@ -88,6 +92,7 @@ export async function fetchGmailLookupCurl(
     } else {
       logger.error('KHÔNG thấy request nào (ngoài file tĩnh) trong suốt thời gian chờ.');
     }
+    if (onLogin) throw new ServiceLoginRequiredError('Gmail');
     throw err;
   } finally {
     await page.close().catch(() => {});
